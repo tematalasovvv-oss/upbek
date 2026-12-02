@@ -27,7 +27,7 @@ async function voiceStart() {
   try { recStream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
   catch (e) { toast('Нет доступа к микрофону — разреши его или надиктуй через клавиатуру'); return; }
   const type = ['audio/mp4', 'audio/aac', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'].find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
-  rec = new MediaRecorder(recStream, type ? { mimeType: type } : undefined);
+  rec = new MediaRecorder(recStream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 32000 });
   recChunks = []; UI.voiceCancel = false;
   rec.ondataavailable = (e) => { if (e.data && e.data.size) recChunks.push(e.data); };
   rec.onstop = async () => {
@@ -110,7 +110,7 @@ async function runVoice(input) {
         const type = x.direction === 'in' ? 'inc' : 'exp';
         return { on: true, type, amount: Math.round(+x.amount * 100) / 100, cat: okCat(type, x.category) ? x.category : type === 'inc' ? 'unknown_in' : 'unknown', note: String(x.description || '').slice(0, 60), acc: findAcc(x.bank), y: x.day === 'yesterday' };
       }),
-      food: (r.foods || []).filter((x) => +x.kcal >= 0).map((x) => ({ ...x, on: true, mult: 1, y: x.day === 'yesterday' })),
+      food: (r.foods || []).filter((x) => +x.kcal >= 0).map((x) => ({ ...cleanAiFood(x), on: true, mult: 1, y: x.day === 'yesterday' })),
       act: (r.activities || []).filter((x) => (x.kind === 'steps' ? +x.steps > 0 : +x.minutes > 0)).map((x) => ({ ...x, on: true, y: x.day === 'yesterday' })),
     };
     const v = UI.vRes;
@@ -130,7 +130,7 @@ function renderVoiceResult() {
   return `${sheetHead('🎤 Вот что я понял')}
   ${v.transcript ? `<div class="heard">«${esc(v.transcript)}»</div>` : ''}
   ${v.tx.length ? `<h3 class="vh">💸 Деньги</h3><div class="card list">${v.tx.map((x, i) => { const c = catOf(x.type, x.cat); const a = accById(x.acc); return `<div class="item ${x.on ? '' : 'off'}"><button class="ii" data-a="vTog" data-v="tx:${i}">${x.on ? c.ic : '✕'}</button><button class="rowbtn" data-a="rowEdit" data-v="v:${i}"><span class="grow"><div class="it">${esc(x.note || c.n)}</div><div class="is">${c.n.replace('\u00AD', '')} · ${esc(a ? a.name : '—')}${yd(x)} · <span class="gold">изменить ✏️</span></div></span><span class="iv ${x.type === 'inc' ? 'green' : ''}">${x.type === 'inc' ? '+' : '−'}${fmt(x.amount)}</span></button></div>`; }).join('')}</div>` : ''}
-  ${v.food.length ? `<h3 class="vh">🍗 Еда</h3><div class="card list">${v.food.map((x, i) => `<div class="item aiitem ${x.on ? '' : 'off'}"><button class="ii" data-a="vTog" data-v="food:${i}">${x.on ? esc(x.emoji || '🍽️') : '✕'}</button><span class="grow"><div class="it">${esc(x.name)}</div><div class="is">~${Math.round(x.grams * x.mult)} г · Б ${Math.round(x.protein * x.mult)} · Ж ${Math.round(x.fat * x.mult)} · У ${Math.round(x.carbs * x.mult)}${yd(x)}</div></span><span class="mini-step"><button data-a="vMult" data-v="${i}:-0.5">−</button><b>${x.mult === 1 ? '1' : round1(x.mult)}</b><button data-a="vMult" data-v="${i}:0.5">＋</button></span><b class="iv">${fmt(x.kcal * x.mult)}</b></div>`).join('')}</div>` : ''}
+  ${v.food.length ? `<h3 class="vh">🍗 Еда</h3><div class="card list">${v.food.map((x, i) => `<div class="item aiitem ${x.on ? '' : 'off'}"><button class="ii" data-a="vTog" data-v="food:${i}">${x.on ? esc(x.emoji || '🍽️') : '✕'}</button><span class="grow"><div class="it">${esc(x.name)}</div><div class="is">~${Math.round(x.grams * x.mult)} г · Б ${Math.round(x.protein * x.mult)} · Ж ${Math.round(x.fat * x.mult)} · У ${Math.round(x.carbs * x.mult)}${x.fiber > 0 ? ` · 🌾 ${dec(x.fiber * x.mult)}` : ''}${x.water_ml > 0 ? ` · 💧 ${Math.round(x.water_ml * x.mult)} мл` : ''}${yd(x)}</div></span><span class="mini-step"><button data-a="vMult" data-v="${i}:-0.5">−</button><b>${x.mult === 1 ? '1' : round1(x.mult)}</b><button data-a="vMult" data-v="${i}:0.5">＋</button></span><b class="iv">${fmt(x.kcal * x.mult)}</b><button class="fav-btn${x.fav ? ' on' : ''}" data-a="vFav" data-v="${i}" aria-label="${x.fav ? 'Уже в моих блюдах' : 'Сохранить в мои блюда'}" aria-pressed="${!!x.fav}">${x.fav ? '★' : '☆'}</button></div>`).join('')}</div>${v.food.length ? '<div class="hint" style="margin:-4px 0 10px">☆ — сохранить блюдо в «Мои блюда»</div>' : ''}` : ''}
   ${v.act.length ? `<h3 class="vh">🏃 Спорт</h3><div class="card list">${v.act.map((x, i) => { const A2 = actById(x.kind); return `<button class="item ${x.on ? '' : 'off'}" data-a="vTog" data-v="act:${i}"><span class="ii">${x.on ? A2.ic : '✕'}</span><span class="grow"><div class="it">${A2.n}</div><div class="is">${x.kind === 'steps' ? fmt(x.steps) + ' шагов' : Math.round(x.minutes) + ' мин'}${yd(x)}</div></span></button>`; }).join('')}</div>` : ''}
   ${v.comment ? `<div class="note">💡 ${esc(v.comment)}</div>` : ''}
   <button class="btn gold" style="margin-top:12px" data-a="vSave" ${n ? '' : 'disabled'}>Записать${n ? ` (${n})` : ''}</button>
@@ -138,6 +138,7 @@ function renderVoiceResult() {
 }
 
 Object.assign(A, {
+  vFav: (el) => saveAiFav(UI.vRes && UI.vRes.food[+el.dataset.v]),
   voice: openVoice,
   vStart: voiceStart,
   vStop: voiceStop,

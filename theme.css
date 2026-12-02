@@ -453,3 +453,15 @@ textarea { resize: none; }
 .ctab td.na { font-size: 11px; }
 [data-theme="soft"] .mday i[style*="height"]:not([style*="height:2px"]) { background: linear-gradient(180deg, #e9819a, #c73e5e); }
 [data-theme="comic"] .mday i { border-radius: 0; border: 1.5px solid var(--ink); }
+
+/* окно ИИ: кнопка «Подключить» не обрезается на узком экране */
+.ai-head { gap: 10px; align-items: center; }
+.ai-head > div { flex: 1; min-width: 0; }
+.ai-head .btn { flex: none; width: auto; white-space: nowrap; padding-left: 14px; padding-right: 14px; }
+/* шкалы героя: длинные подписи справа сжимаются, проценты не вылезают за карточку */
+.attr > .grow { min-width: 0; }
+.attr .row.between { gap: 6px; min-width: 0; flex-wrap: nowrap; }
+.attr .row.between > b { flex: none; }
+.attr .row.between > .dim, .attr .row.between > .mleg { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attrs { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 360px) { .attrs .mleg .mn { display: none; } }

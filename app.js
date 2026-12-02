@@ -52,7 +52,7 @@ function wholeWord(s, w) {
 }
 
 /* ---------- данные ---------- */
-const APP_VER = '3.25';
+const APP_VER = '3.26';
 function fresh() {
   return { v: 1, profile: null, accounts: [], main: null, tx: [], food: [], act: [], weights: [], customFoods: [], usage: {}, sleep: [], water: [], loans: [], cycle: null, pair: null, pairDone: {}, prefs: { askQty: false }, bedMarks: [], cloud: null, coach: [], sleepSkip: null, recSkip: null, lastHidden: null, lastLevel: 1, seenAch: [], created: Date.now() };
 }
@@ -250,6 +250,7 @@ function game() {
     if (dayStats(d).fiber >= fibNeed) fiberDays++;
   }
   xp += sum(S.coach || [], (c) => (c.goals || []).filter((x) => x.done).length * 30);
+  xp += sum(S.month || [], (c) => (c.goals || []).filter((x) => x.done).length * 50); // цели месяца
   xp += Object.keys(S.pairDone || {}).length * 50; // парные квесты
   xp += cyCount('any') * 5; // отметки цикла и самочувствия
   xp += new Set((Array.isArray(S.grat) ? S.grat : []).map((x) => dayKey(x.t))).size * 5; // благодарность: +5 за день
@@ -568,7 +569,7 @@ function macroBar(st, t) {
   return `<div class="mbar3" role="img" aria-label="Белки ${Math.round(w(st.prot, t.protein))}%, жиры ${Math.round(w(st.fat, t.fat))}%, углеводы ${Math.round(w(st.carb, t.carbs))}%"><i class="red" style="width:${w(st.prot, t.protein)}%"></i><i class="orange" style="width:${w(st.fat, t.fat)}%"></i><i class="violet" style="width:${w(st.carb, t.carbs)}%"></i></div>`;
 }
 function macroLegend(st, t) {
-  return `<span class="mleg"><span><i class="md red"></i>Б <b class="num">${Math.round(st.prot)}</b>/${t.protein}</span><span><i class="md orange"></i>Ж <b class="num">${Math.round(st.fat)}</b>/${t.fat}</span><span><i class="md violet"></i>У <b class="num">${Math.round(st.carb)}</b>/${t.carbs}</span></span>`;
+  return `<span class="mleg"><span><i class="md red"></i>Б <b class="num">${Math.round(st.prot)}</b><span class="mn">/${t.protein}</span></span><span><i class="md orange"></i>Ж <b class="num">${Math.round(st.fat)}</b><span class="mn">/${t.fat}</span></span><span><i class="md violet"></i>У <b class="num">${Math.round(st.carb)}</b><span class="mn">/${t.carbs}</span></span></span>`;
 }
 const macroPct = (st, t) => Math.round((clamp(st.prot / t.protein, 0, 1) + clamp(st.fat / t.fat, 0, 1) + clamp(st.carb / (t.carbs || 1), 0, 1)) / 3 * 100);
 const movePct = (st) => Math.round(clamp(Math.max(st.mins / 30, st.steps / 8000), 0, 1) * 100);
@@ -605,7 +606,7 @@ function renderHero() {
       ${attr('❤️', 'Сытость', hp, 'red', `${fmt(st.eaten)} / ${fmt(need)} ккал`).replace('<div class="attr">', '<div class="attr tap" data-a="tab" data-v="body">')}
       <div class="attr tap" data-a="tab" data-v="body"><span class="ai">🥩</span><div class="grow"><div class="row between"><b>БЖУ</b>${macroLegend(st, t)}</div>${macroBar(st, t)}</div><b class="ap num">${macroPct(st, t)}%</b></div>
       ${attr('⚡', 'Энергия', energyOf(sl), 'gold', sh == null ? 'запиши сон' : 'сон ' + fmtH(sh) + (sh > 10 ? ' · пересып' : '') + ((sl.wk || []).length ? ` · 🌙 ${sl.wk.length}` : ''))}
-      ${attr('💧', 'Вода', Math.round((st.water / waterNeed(st)) * 100), 'blue', `${glasses(st.water)} из ${glasses(waterNeed(st))} стаканов · нажми +`).replace('<div class="attr">', '<div class="attr tap" data-a="foodSheet" data-v="water">')}
+      ${attr('💧', 'Вода', Math.round((st.water / waterNeed(st)) * 100), 'blue', `${glasses(st.water)} из ${glasses(waterNeed(st))} ст. · нажми +`).replace('<div class="attr">', '<div class="attr tap" data-a="foodSheet" data-v="water">')}
       ${attr('💪', 'Форма', form, 'green', formSub)}
     </div>
     <div class="char-foot">
@@ -619,6 +620,7 @@ function renderHero() {
   ${promptCards()}
   ${typeof pairCards === 'function' ? pairCards() : ''}
   ${typeof loanPrompts === 'function' ? loanPrompts() : ''}
+  ${typeof monthCard === 'function' ? monthCard() : ''}
   ${typeof coachCard === 'function' ? coachCard() : ''}
 
   ${unsorted ? `<button class="alert" style="margin-top:12px" data-a="sortNext"><span style="font-size:22px">❓</span><span class="grow">Записей без категории: <b>${unsorted}</b><br><span class="dim">Нажми, чтобы разобрать</span></span><span>›</span></button>` : ''}

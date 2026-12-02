@@ -7,14 +7,16 @@ function aiCfg() { try { return JSON.parse(localStorage.getItem(AI_STORE) || '{}
 function aiSaveCfg(c) { try { localStorage.setItem(AI_STORE, JSON.stringify(c)); } catch (e) { /* ок */ } }
 const aiReady = () => !!aiCfg().key;
 
+const AI_TIMEOUT = 90000;
 function aiErr(m) {
   m = String(m || '');
+  if (/TIMEOUT/.test(m)) return 'Интернет слишком медленный — Gemini не ответил за 1,5 минуты. Попробуй позже или через Wi-Fi.';
   if (/location is not supported|not available in your (country|region)/i.test(m)) return 'Gemini недоступен в твоём регионе. Напиши мне — подключу через наш сервер.';
   if (/API key not valid|API_KEY_INVALID|invalid api key/i.test(m)) return 'Ключ не подходит — проверь, что скопирован целиком.';
   if (/per ?day|PerDay|daily/i.test(m)) return 'Дневной лимит бесплатных запросов исчерпан — завтра снова заработает.';
   if (/overloaded|UNAVAILABLE|high demand|503/i.test(m)) return 'Gemini сейчас перегружен — попробуй через минуту.';
   if (/quota|RESOURCE_EXHAUSTED|rate|429/i.test(m)) return 'Слишком много запросов подряд — подожди минуту.';
-  if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return 'Нет интернета или Google недоступен.';
+  if (/Failed to fetch|NetworkError|Load failed|network connection was lost/i.test(m)) return 'Нет связи с Google: интернет пропал или сервис Gemini сейчас недоступен из твоей сети. Попробуй позже или через другой интернет (Wi-Fi / мобильный).';
   if (/mime|audio/i.test(m)) return 'Не получилось разобрать запись — попробуй написать текстом.';
   return m.slice(0, 160);
 }
@@ -51,9 +53,13 @@ async function aiCall(parts, schema) {
     for (let attempt = 0; attempt < 3; attempt++) {
       let r, j = {};
       try {
-        r = await fetch(`${GEM}/models/${models[mi]}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': c.key }, body: mkBody(models[mi]) });
-        j = await r.json().catch(() => ({}));
-      } catch (e) { last = e.message; if (attempt < 2) { aiStatus('Нет связи — повторяю…'); await wait(2000); continue; } break; }
+        // медленный интернет: ждём до 90 с, потом прерываем и пробуем ещё раз
+        const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), AI_TIMEOUT);
+        try {
+          r = await fetch(`${GEM}/models/${models[mi]}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': c.key }, body: mkBody(models[mi]), signal: ac.signal });
+          j = await r.json().catch(() => ({}));
+        } finally { clearTimeout(tm); }
+      } catch (e) { last = e.name === 'AbortError' ? 'TIMEOUT' : e.message; if (attempt < 2) { aiStatus(last === 'TIMEOUT' ? 'Интернет медленный — пробую ещё раз…' : 'Нет связи — повторяю…'); await wait(2000); continue; } break; }
       if (r.ok) {
         const text = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map((p) => p.text || '').join('');
         if (!text) { last = 'ИИ не ответил — попробуй ещё раз'; continue; }
@@ -116,14 +122,14 @@ function foodPrompt(hasImage, text) {
 water_ml — сколько воды организм получит из этой порции: чистая вода, чай, компот, молоко ≈ 90–100% объёма, кофе ≈ 85%, сладкие напитки ≈ 90%, супы ≈ 50% объёма; алкоголь, энергетики и твёрдая еда — 0.
 Если на фото чётко виден штрих-код упаковки — перепиши цифры под ним в barcode (только цифры), иначе оставь barcode пустым. Если еды нет — верни пустой items и объясни в comment. В comment одной короткой фразой можно дать совет (цель пользователя: ${GOALS[p.goal] ? GOALS[p.goal].n.toLowerCase() : 'здоровое питание'}).${text ? `\nОписание от пользователя: «${text}»` : ''}`;
 }
-async function imageToB64(file, max = 800) {
+async function imageToB64(file, max = 720) {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Не удалось открыть фото')); i.src = url; });
     const k =Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
     const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    return c.toDataURL('image/jpeg', 0.72).split(',')[1];
+    return c.toDataURL('image/jpeg', 0.66).split(',')[1];
   } finally { URL.revokeObjectURL(url); }
 }
 async function aiFood({ text, image }) {
@@ -146,6 +152,24 @@ function pickFiles(accept, multiple, cb) {
   document.body.appendChild(i);
   i.click();
 }
+// ИИ иногда возвращает бред (вода 250·10⁷⁰ мл) — режем до реальных пределов
+function cleanAiFood(x) {
+  const n = (v, max) => { const z = +v; return Number.isFinite(z) && z >= 0 ? Math.min(z, max) : 0; };
+  const grams = n(x.grams, 3000);
+  let water = n(x.water_ml, 3000);
+  if (grams && water > grams * 1.05) water = Math.round(grams); // воды не может быть больше, чем весит порция
+  return { ...x, name: String(x.name || 'Блюдо').slice(0, 60), grams: Math.round(grams), kcal: Math.round(n(x.kcal, 5000)), protein: n(x.protein, 300), fat: n(x.fat, 400), carbs: n(x.carbs, 800), fiber: n(x.fiber, 100), water_ml: Math.round(water) };
+}
+// ⭐ сохранить блюдо от ИИ (фото, текст, голос) в «Мои блюда»
+function saveAiFav(x) {
+  if (!x) return;
+  if (x.fav) { toast('⭐ Уже в «Моих блюдах»'); return; }
+  const n = String(x.name || 'Блюдо').slice(0, 50), m = x.mult || 1, g = Math.round((x.grams || 0) * m);
+  const words = norm(n).split(/\s+/).filter((w) => w.length >= 3);
+  const f = { id: 'c_' + uid(), n, ic: safeIc(x.emoji), u: g ? `порция ${g} г` : 'порция', g, k: Math.round(x.kcal * m), p: round1(x.protein * m), f: round1(x.fat * m), c: round1(x.carbs * m), fb: round1((x.fiber || 0) * m), ...(x.water_ml > 0 ? { hyd: Math.round(x.water_ml * m) } : {}), a: [norm(n), ...words] };
+  S.customFoods.push(f); x.fav = true; save(); refreshSheet();
+  toast(`⭐ «${esc(n)}» — в моих блюдах`);
+}
 async function runFoodAi(input) {
   const ctx = { link: UI.linkTx, day: UI.foodDay };
   aiLoading(input.image ? 'Разглядываю тарелку…' : 'Считаю калории и БЖУ…');
@@ -157,7 +181,7 @@ async function runFoodAi(input) {
     if (!input.noBarcode && typeof okCode === 'function' && okCode(code)) {
       try { const prod = bcFood(code) ? null : await offLookup(code); if (prod || bcFood(code)) { openBarcode(code, prod); return; } } catch (e) { /* нет в базе — считаем как фото еды */ }
     }
-    UI.aiRes = { items: (r.items || []).map((x) => ({ ...x, on: true, mult: 1 })), comment: r.comment || '', ctx };
+    UI.aiRes = { items: (r.items || []).map((x) => ({ ...cleanAiFood(x), on: true, mult: 1 })), comment: r.comment || '', ctx };
     if (!UI.aiRes.items.length) { openSheet(() => `${sheetHead('✨ ИИ')}<p>${esc(r.comment || 'Не нашёл еду. Попробуй другое фото или опиши словами.')}</p><button class="btn" data-a="foodSheet" data-v="food" data-keep="1">Назад</button>`); return; }
     openSheet(renderAiResult);
   } catch (e) {
@@ -204,7 +228,14 @@ function openAiSetup() {
   <button class="btn danger" style="margin-top:8px" data-a="aiOff">Отключить ИИ</button>` : ''}
   <div class="note">🔒 Ключ хранится только на этом телефоне. На бесплатном тарифе Google может использовать запросы для улучшения моделей — не фотографируй ничего личного.</div>`);
 }
-function openAiSheet() { openSheet(() => `${sheetHead('✨ ИИ (Gemini)')}${aiSection(true)}${coachHistory()}`); }
+function openAiSheet() { openSheet(() => `${sheetHead('✨ ИИ (Gemini)')}${aiSection(true)}${coachCtxBlock()}${typeof monthHistory === 'function' ? monthHistory() : ''}${coachHistory()}`); }
+// «Что важно знать тренеру»: пояснения пользователя, которые ИИ учитывает в разборах недели и месяца
+function coachCtxBlock() {
+  return `<h3 class="vh">✍️ Что важно знать тренеру</h3>
+  <div class="card"><textarea id="coachCtx" rows="3" maxlength="600" placeholder="Например: обед в столовой оплачиваю за двоих. Переводы Найке — общие расходы пары. По выходным готовлю дома.">${esc(coachCtx())}</textarea>
+  <button class="btn ghost sm" style="margin-top:8px" data-a="coachCtxSave">Сохранить</button></div>
+  <div class="dim" style="margin-top:6px">Тренер учтёт это в каждом разборе: поймёт, на что на самом деле уходят деньги, и не будет советовать одно и то же.</div>`;
+}
 function coachHistory() {
   const list = (S.coach || []).map((c, i) => ({ c, i })).sort((a, b) => (b.c.week > a.c.week ? 1 : b.c.week < a.c.week ? -1 : b.c.at - a.c.at));
   return `<h3 class="vh">🧠 Разборы недели</h3>
@@ -214,7 +245,7 @@ function coachHistory() {
 function aiSection(inSheet) {
   const c = aiCfg(); const u = aiUsage();
   return `${inSheet ? '' : '<h2>✨ ИИ (Gemini)</h2>'}
-  <div class="card"><div class="row between"><div><b>${c.key ? 'Подключён' : 'Не подключён'}</b><div class="dim">${c.key ? esc(c.model || '') : 'Еда по фото, выписки, тренер недели — бесплатно'}</div></div>
+  <div class="card"><div class="row between ai-head"><div><b>${c.key ? 'Подключён' : 'Не подключён'}</b><div class="dim">${c.key ? esc(c.model || '') : 'Еда по фото, выписки, тренер недели — бесплатно'}</div></div>
   <button class="btn ${c.key ? 'ghost' : 'gold'} sm" data-a="aiSetup">${c.key ? 'Настроить' : 'Подключить'}</button></div>
   ${c.key ? `<div class="split"><div><span>Запросов сегодня</span><b class="num">${u.today}</b></div><div><span>За месяц</span><b class="num">${u.month}</b></div></div>
   <div class="note">Бесплатный ключ без карты: при лимите Google просто ответит «попробуй позже», денег не спишет. Лимиты: aistudio.google.com → Usage.</div>` : ''}
@@ -282,21 +313,13 @@ Object.assign(A, {
     R.adding = true; refreshSheet();
     try {
       const r = await aiFood({ text: unknown.join(', ') });
-      (r.items || []).forEach((x) => R.items.push({ ...x, on: true, mult: 1 }));
+      (r.items || []).forEach((x) => R.items.push({ ...cleanAiFood(x), on: true, mult: 1 }));
       toast((r.items || []).length ? '✨ Добавлено к расчёту' : 'ИИ не узнал блюдо — опиши иначе');
     } catch (e) { toast('⚠️ ' + esc(aiErr(e.message))); }
     R.adding = false;
     if (UI.aiRes === R && UI.sheetFn === renderAiResult) refreshSheet();
   },
-  aiFav: (el) => {
-    const x = UI.aiRes && UI.aiRes.items[+el.dataset.v]; if (!x) return;
-    if (x.fav) { toast('⭐ Уже в «Моих блюдах»'); return; }
-    const n = String(x.name || 'Блюдо').slice(0, 50), m = x.mult || 1, g = Math.round((x.grams || 0) * m);
-    const words = norm(n).split(/\s+/).filter((w) => w.length >= 3);
-    const f = { id: 'c_' + uid(), n, ic: safeIc(x.emoji), u: g ? `порция ${g} г` : 'порция', g, k: Math.round(x.kcal * m), p: round1(x.protein * m), f: round1(x.fat * m), c: round1(x.carbs * m), fb: round1((x.fiber || 0) * m), ...(x.water_ml > 0 ? { hyd: Math.round(x.water_ml * m) } : {}), a: [norm(n), ...words] };
-    S.customFoods.push(f); x.fav = true; save(); refreshSheet();
-    toast(`⭐ «${esc(n)}» — в моих блюдах`);
-  },
+  aiFav: (el) => saveAiFav(UI.aiRes && UI.aiRes.items[+el.dataset.v]),
   aiToggle: (el) => { const x = UI.aiRes.items[+el.dataset.v]; x.on = !x.on; refreshSheet(); },
   aiMult: (el) => { const [i, d] = el.dataset.v.split(':'); const x = UI.aiRes.items[+i]; x.mult = clamp(round1(x.mult + +d), 0.5, 10); refreshSheet(); },
   aiSave: () => {
@@ -427,6 +450,22 @@ function lastWeek() {
   const prev = new Date(mon); prev.setDate(mon.getDate() - 7);
   return { from: prev.getTime(), to: mon.getTime(), key: dayKey(prev) };
 }
+// короткая сводка недели — для сравнения в динамике (что повторяется неделями)
+function weekBrief(from) {
+  const to = from + 7 * DAY, b = buckets(), t = targets();
+  let kc = 0, pr = 0, nd = 0;
+  const foods = {};
+  for (let i = 0; i < 7; i++) { const d = b[dayKey(from + i * DAY + 12 * 36e5)]; if (!d || !d.food.length) continue; const st = dayStats(d); kc += st.eaten; pr += st.prot; nd++; d.food.forEach((f) => { const n = String(f.name || '').slice(0, 30); foods[n] = (foods[n] || 0) + 1; }); }
+  const ex = S.tx.filter((x) => !x.hist && x.type === 'exp' && x.t >= from && x.t < to);
+  const cat = {}; ex.forEach((x) => { const n = String(catOf('exp', x.cat).n).replace('\u00AD', ''); cat[n] = (cat[n] || 0) + x.amount; });
+  const spent = sum(ex, (x) => x.amount);
+  return {
+    week_from: dayKey(from), days_food_logged: nd, avg_kcal: nd ? Math.round(kc / nd) : null, kcal_norm: t.kcal, avg_protein: nd ? Math.round(pr / nd) : null,
+    top_foods: Object.entries(foods).sort((a, c) => c[1] - a[1]).slice(0, 8).map(([k, v]) => `${k} ×${v}`),
+    spent: Math.round(spent), top_categories: Object.entries(cat).sort((a, c) => c[1] - a[1]).slice(0, 6).map(([k, v]) => `${k}: ${Math.round(v)} (${spent ? Math.round((v / spent) * 100) : 0}%)`),
+  };
+}
+const coachCtx = () => String((S.prefs && S.prefs.coachCtx) || '').slice(0, 600);
 function weekData(w) {
   const t = targets(), b = buckets();
   const days = [];
@@ -494,7 +533,11 @@ function weekData(w) {
   const byCatPrev = {};
   prevTx.forEach((x) => { const n = catOf('exp', x.cat).n.replace('­', ''); byCatPrev[n] = (byCatPrev[n] || 0) + x.amount; });
   const category_vs_prev_week = Object.entries(byCat).sort((a, c) => c[1] - a[1]).map(([k, v]) => ({ category: k, this_week: Math.round(v), prev_week: Math.round(byCatPrev[k] || 0) }));
+  const prevAdvice = (S.coach || []).filter((c) => c.week < w.key).slice(-2).map((c) => ({ week: c.week, money: (c.money || []).slice(0, 4), food: (c.food || []).slice(0, 4), goals: (c.goals || []).map((g) => g.title) }));
   return {
+    user_context: coachCtx() || null,
+    previous_weeks: [1, 2, 3].map((k) => weekBrief(w.from - k * 7 * DAY)).filter((x) => x.days_food_logged || x.spent),
+    previous_advice: prevAdvice,
     operations, food_log, activity_log, category_vs_prev_week,
     facts,
     work: { mental_load: ['лёгкая', 'средняя', 'высокая'][+S.profile.mind || 0], stress: ['низкий', 'средний', 'высокий'][+S.profile.stress || 0] },
@@ -560,7 +603,12 @@ async function coachRun(force) {
 - body: 2–4 совета про сон (длительность, пересып, пробуждения), шаги и тренировки; учитывай work (умственная нагрузка и стресс: при высоком стрессе — режим сна, перекусы без сахара, прогулки);
 - goals: ровно 3 цели на эту неделю — измеримые и достижимые (например «5 дней из 7 добрать 100 г белка»);
 - adjust: 0–3 предложения поменять дневные нормы (param: kcal — калории, protein — белок в граммах, water — вода в мл; value — НОВОЕ значение в день, оно ДОЛЖНО отличаться от текущего в targets минимум на 100 ккал / 10 г / 200 мл, иначе не предлагай; why — коротко почему). Предлагай, только если данные это подтверждают: например, вес не растёт при наборе массы — поднять kcal на 150–250; воды стабильно мало — скорректировать норму. Текущие нормы — в targets.
-Без медицинских диагнозов. Если данных мало — начни с совета чаще записывать. Не давай общих советов, которые не следуют из этих данных.
+КАК ДУМАТЬ (это главное):
+1) Сначала прочитай user_context — это пояснения самого пользователя (например «оплачиваю обед за двоих»). Учитывай их при каждом выводе: не называй трату завышенной, если контекст её объясняет; если обед за двоих — считай стоимость на одного.
+2) Ищи ПАТТЕРНЫ в динамике, а не только эту неделю: сравни с previous_weeks. Если что-то повторяется несколько недель подряд (одни фастфуды, одни и те же категории растут, мало белка неделями) — скажи прямо, что это закономерность, предположи 1–2 возможные причины (нет времени готовить, работа, стресс, привычка, нет продуктов дома) и предложи конкретную замену: что именно, где, сколько стоит и сколько сэкономит или даст белка. Не ограничивайся «ешь меньше фастфуда».
+3) По деньгам разбирайся, НА ЧТО и КУДА уходит: смотри комментарии, дни и время операций, повторяющиеся суммы и места. Объясняй, из чего сложилась категория, прежде чем советовать. Не советуй «выделить лимит», если уже предлагал это в previous_advice — вместо этого покажи, что изменилось и какой конкретный шаг сделать дальше.
+4) Не повторяй дословно советы из previous_advice. Если совет прошлой недели не выполнен — отметь это и предложи более простой первый шаг.
+5) Без медицинских диагнозов. Если данных мало — начни с совета чаще записывать. Не давай общих советов, которые не следуют из этих данных.
 Данные: ${JSON.stringify(data)}`;
     const r = await aiCall([{ text: prompt }], COACH_SCHEMA);
     S.coach = [...(S.coach || []).filter((c) => c.week !== w.key), { week: w.key, at: Date.now(), v: APP_VER, ...r, adjust: cleanAdjust(r.adjust), goals: (r.goals || []).slice(0, 3).map((g) => ({ ...g, done: false })) }].slice(-12);
@@ -683,6 +731,7 @@ Object.assign(A, {
     UI.tab = 'money'; UI.mAcc = null; UI.mOff = 0;
     act(() => S.tx.push(...add), `📥 Добавлено ${add.length} операций`, () => act(() => { S.tx = S.tx.filter((x) => !ids.includes(x.id)); }, 'Отменено'));
   },
+  coachCtxSave: () => { const v = (($('#coachCtx') || {}).value || '').trim().slice(0, 600); S.prefs = { ...(S.prefs || {}), coachCtx: v }; save(); toast(v ? '✍️ Тренер это учтёт' : 'Пояснения очищены'); },
   coachOpen: (el) => openCoach(el && el.dataset && el.dataset.v != null ? +el.dataset.v : null),
   aiSheet: openAiSheet,
   coachApply: (el) => {
